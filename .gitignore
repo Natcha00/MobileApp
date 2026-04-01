@@ -1,0 +1,17 @@
+# Android / Gradle
+.gradle/
+build/
+**/build/
+local.properties
+captures/
+*.iml
+
+# IDE
+.idea/
+
+# Signing / secrets
+*.jks
+*.keystore
+.env
+.env.*
+google-services.json
