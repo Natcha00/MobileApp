@@ -2,6 +2,7 @@ package com.example.mobileapp.ui
 
 import android.app.DatePickerDialog
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +30,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -80,10 +82,21 @@ private fun FieldLabel(text: String, required: Boolean = false) {
 @Composable
 fun WalkInWizardScreen() {
     val isPreview = LocalInspectionMode.current
-    val customer = remember { CustomerDraft(id = "1", name = "Current User") }
+    var wizardSessionKey by remember { mutableStateOf(0) }
+    var customer by remember {
+        mutableStateOf(
+            if (isPreview) {
+                CustomerDraft(id = "1", firstName = "Preview", lastName = "User", phone = "0812345678")
+            } else {
+                EMPTY_CUSTOMER
+            }
+        )
+    }
     val petOptions = remember { mutableStateListOf<PetPicked>() }
 
-    var step by remember { mutableStateOf(Step.PET) }
+    var step by remember {
+        mutableStateOf(if (isPreview) Step.PET else Step.CUSTOMER)
+    }
     val selectedPets = remember { mutableStateListOf<PetPicked>() }
     var serviceType by remember { mutableStateOf<ServiceType?>(null) }
     var boardingForm by remember { mutableStateOf(BoardingFormState()) }
@@ -102,11 +115,6 @@ fun WalkInWizardScreen() {
     var petSaving by remember { mutableStateOf(false) }
     var petListLoading by remember { mutableStateOf(false) }
     var petListError by remember { mutableStateOf<String?>(null) }
-    var accessToken by remember { mutableStateOf(getGlobalAuthToken()) }
-
-    LaunchedEffect(accessToken) {
-        setGlobalAuthToken(accessToken)
-    }
 
     suspend fun reloadBreeds() {
         val result = fetchBreedOptionsWithError()
@@ -134,6 +142,19 @@ fun WalkInWizardScreen() {
         }
     }
 
+    LaunchedEffect(customer.id) {
+        if (customer.id.isBlank()) return@LaunchedEffect
+        selectedPets.clear()
+        petMode = "pick"
+        serviceType = null
+        bookingDraft = null
+        successRef = "-"
+        confirmError = null
+        if (!isPreview) {
+            reloadDogs()
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (isPreview) {
             petOptions.clear()
@@ -152,19 +173,23 @@ fun WalkInWizardScreen() {
             coatTypeOptions = listOf("ขนสั้น", "ขนยาว", "ขนสองชั้น")
             return@LaunchedEffect
         }
-        reloadDogs()
         reloadBreeds()
         coatTypeOptions = fetchCoatTypeOptions()
     }
 
     val progress = when (step) {
+        Step.CUSTOMER -> 0.16f
         Step.PET -> 0.33f
-        Step.SERVICE, Step.BOARDING, Step.SWIMMING -> 0.66f
-        Step.CONFIRM, Step.SUCCESS -> 1f
+        Step.SERVICE -> 0.5f
+        Step.BOARDING, Step.SWIMMING -> 0.66f
+        Step.CONFIRM -> 0.83f
+        Step.SUCCESS -> 1f
     }
 
     fun resetAll() {
-        step = Step.PET
+        wizardSessionKey++
+        customer = EMPTY_CUSTOMER
+        step = Step.CUSTOMER
         selectedPets.clear()
         serviceType = null
         bookingDraft = null
@@ -183,29 +208,25 @@ fun WalkInWizardScreen() {
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-            shape = MaterialTheme.shapes.medium
-        ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("API Auth", fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(
-                    value = accessToken,
-                    onValueChange = { accessToken = it },
-                    label = { Text("Bearer Token") },
-                    placeholder = { Text("Paste access token for 401 APIs") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        Text("Booking", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
-        Text("Select pet / Select service / Confirm", color = MutedText)
+        Text("Walk-in Booking", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
+        Text("ลงทะเบียนลูกค้า / เลือกสุนัข / จองบริการแทนลูกค้า", color = MutedText)
         Spacer(modifier = Modifier.height(12.dp))
         ProgressTabs(step = step, progress = progress)
         Spacer(modifier = Modifier.height(12.dp))
 
         when (step) {
+            Step.CUSTOMER -> key(wizardSessionKey) {
+                StepCustomer(
+                    customer = customer,
+                    onCustomerChange = { customer = it },
+                    onContinue = { draft ->
+                        customer = draft
+                        step = Step.PET
+                    },
+                    isPreview = isPreview
+                )
+            }
+
             Step.PET -> PetStep(
                 petOptions = petOptions,
                 selectedPets = selectedPets,
@@ -293,6 +314,7 @@ fun WalkInWizardScreen() {
                 listLoading = petListLoading,
                 listError = petListError,
                 onReloadDogs = { scope.launch { reloadDogs() } },
+                onBackToCustomer = { step = Step.CUSTOMER },
                 onNext = { if (selectedPets.isNotEmpty()) step = Step.SERVICE }
             )
 
@@ -424,9 +446,10 @@ private fun ProgressTabs(step: Step, progress: Float) {
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("1 Pet", color = if (step == Step.PET) Color.Black else MutedText, fontWeight = FontWeight.Bold)
-                Text("2 Service", color = if (step == Step.SERVICE) Color.Black else MutedText, fontWeight = FontWeight.Bold)
-                Text("3 Confirm", color = if (step == Step.CONFIRM) Color.Black else MutedText, fontWeight = FontWeight.Bold)
+                Text("1 ลูกค้า", color = if (step == Step.CUSTOMER) Color.Black else MutedText, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
+                Text("2 สุนัข", color = if (step == Step.PET) Color.Black else MutedText, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
+                Text("3 บริการ", color = if (step == Step.SERVICE || step == Step.BOARDING || step == Step.SWIMMING) Color.Black else MutedText, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
+                Text("4 ยืนยัน", color = if (step == Step.CONFIRM || step == Step.SUCCESS) Color.Black else MutedText, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
             }
             Spacer(modifier = Modifier.height(8.dp))
             Row(
@@ -437,12 +460,351 @@ private fun ProgressTabs(step: Step, progress: Float) {
             ) {
                 Spacer(
                     modifier = Modifier
-                        .fillMaxWidth(progress)
+                        .fillMaxWidth(progress.coerceIn(0.05f, 1f))
                         .height(8.dp)
                         .background(Accent, shape = MaterialTheme.shapes.small)
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun StepCustomer(
+    customer: CustomerDraft,
+    onCustomerChange: (CustomerDraft) -> Unit,
+    onContinue: (CustomerDraft) -> Unit,
+    isPreview: Boolean
+) {
+    if (isPreview) {
+        Card(colors = CardDefaults.cardColors(containerColor = CardBg), shape = MaterialTheme.shapes.large) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Preview — ข้ามขั้นตอนลูกค้า", fontWeight = FontWeight.SemiBold)
+                Button(
+                    onClick = {
+                        onContinue(
+                            CustomerDraft(
+                                id = "1",
+                                firstName = "Preview",
+                                lastName = "User",
+                                phone = "0812345678"
+                            )
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White)
+                ) {
+                    Text("ไปเลือกสุนัข")
+                }
+            }
+        }
+        return
+    }
+
+    var mode by remember { mutableStateOf<String?>(null) }
+    var searchPhone by remember { mutableStateOf("") }
+    var searchName by remember { mutableStateOf("") }
+    var selectedExistingId by remember { mutableStateOf("") }
+    var existingList by remember { mutableStateOf<List<DogOwnerListItem>>(emptyList()) }
+    var existingLoading by remember { mutableStateOf(false) }
+    var existingError by remember { mutableStateOf<String?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    var createError by remember { mutableStateOf<String?>(null) }
+    var showSwitchDialog by remember { mutableStateOf(false) }
+    var pendingMode by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun resetNewDraft() {
+        onCustomerChange(
+            CustomerDraft(
+                id = "",
+                firstName = "",
+                lastName = "",
+                phone = "",
+                email = "",
+                address = ""
+            )
+        )
+    }
+
+    fun resetExisting() {
+        searchPhone = ""
+        searchName = ""
+        selectedExistingId = ""
+    }
+
+    fun switchMode(next: String) {
+        if (mode == "new") resetNewDraft()
+        if (mode == "existing") resetExisting()
+        mode = next
+    }
+
+    fun requestMode(next: String) {
+        if (mode == null) {
+            mode = next
+            return
+        }
+        if (mode == next) return
+        val hasNewInput = customer.firstName.isNotBlank() || customer.lastName.isNotBlank() ||
+            customer.phone.isNotBlank() || customer.email.isNotBlank() || customer.address.isNotBlank()
+        val hasExistingSelection = selectedExistingId.isNotBlank() || searchPhone.isNotBlank() || searchName.isNotBlank()
+        if ((mode == "new" && hasNewInput) || (mode == "existing" && hasExistingSelection)) {
+            pendingMode = next
+            showSwitchDialog = true
+            return
+        }
+        switchMode(next)
+    }
+
+    val filteredExisting = remember(existingList, searchPhone, searchName) {
+        val p = searchPhone.trim()
+        val n = searchName.trim().lowercase()
+        existingList.filter { c ->
+            val okPhone = p.isEmpty() || c.phoneNumber.contains(p)
+            val full = "${c.firstName} ${c.lastName}".lowercase()
+            val okName = n.isEmpty() || full.contains(n)
+            okPhone && okName
+        }
+    }
+
+    LaunchedEffect(mode) {
+        if (mode != "existing") return@LaunchedEffect
+        existingLoading = true
+        existingError = null
+        val (list, err) = fetchDogOwnersList()
+        existingList = list
+        existingError = err
+        existingLoading = false
+    }
+
+    val canSubmitNew = customer.firstName.trim().isNotEmpty() &&
+        customer.lastName.trim().isNotEmpty() &&
+        Regex("^\\d{10}$").matches(customer.phone.trim())
+
+    Card(colors = CardDefaults.cardColors(containerColor = CardBg), shape = MaterialTheme.shapes.large) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("ลูกค้า", fontWeight = FontWeight.ExtraBold)
+            Text("เลือกก่อนว่าเป็นลูกค้าใหม่หรือเก่า", style = MaterialTheme.typography.bodySmall, color = MutedText)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { requestMode("new") },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (mode == "new") AccentSoft else Color.White,
+                        contentColor = Color.Black
+                    )
+                ) { Text("ลูกค้าใหม่") }
+                Button(
+                    onClick = { requestMode("existing") },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (mode == "existing") AccentSoft else Color.White,
+                        contentColor = Color.Black
+                    )
+                ) { Text("ลูกค้าเก่า") }
+            }
+
+            if (mode == null) {
+                Text(
+                    "กรุณาเลือก ลูกค้าใหม่ หรือ ลูกค้าเก่า ก่อนเพื่อเริ่มทำรายการ",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedText
+                )
+            }
+
+            if (mode == "new") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = customer.firstName,
+                        onValueChange = { onCustomerChange(customer.copy(firstName = it)) },
+                        label = { FieldLabel("ชื่อ", required = true) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = customer.lastName,
+                        onValueChange = { onCustomerChange(customer.copy(lastName = it)) },
+                        label = { FieldLabel("นามสกุล", required = true) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = customer.phone,
+                    onValueChange = { v -> onCustomerChange(customer.copy(phone = v.filter { it.isDigit() }.take(10))) },
+                    label = { FieldLabel("เบอร์โทรศัพท์", required = true) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (customer.phone.isNotEmpty() && !Regex("^\\d{10}$").matches(customer.phone)) {
+                    Text("เบอร์โทรต้องเป็น 10 หลัก", style = MaterialTheme.typography.bodySmall, color = RequiredColor)
+                }
+                OutlinedTextField(
+                    value = customer.email,
+                    onValueChange = { onCustomerChange(customer.copy(email = it)) },
+                    label = { Text("อีเมล") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = customer.address,
+                    onValueChange = { onCustomerChange(customer.copy(address = it)) },
+                    label = { Text("ที่อยู่ปัจจุบัน") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        createError = null
+                        scope.launch {
+                            creating = true
+                            val (created, err) = createDogOwner(
+                                firstName = customer.firstName,
+                                lastName = customer.lastName,
+                                phoneNumber = customer.phone,
+                                email = customer.email.trim().takeIf { it.isNotBlank() },
+                                address = customer.address.trim().takeIf { it.isNotBlank() }
+                            )
+                            creating = false
+                            if (created != null) {
+                                onContinue(customer.copy(id = created.id))
+                            } else {
+                                createError = err ?: "เกิดข้อผิดพลาดในการลงทะเบียน"
+                            }
+                        }
+                    },
+                    enabled = canSubmitNew && !creating,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White)
+                ) {
+                    Text(if (creating) "กำลังลงทะเบียน..." else "ลงทะเบียนลูกค้า")
+                }
+                if (createError != null) {
+                    Text(createError!!, style = MaterialTheme.typography.bodySmall, color = RequiredColor)
+                }
+                if (!canSubmitNew) {
+                    Text(
+                        "กรุณากรอก ชื่อ + นามสกุล + เบอร์โทร (10 หลัก) ให้ครบ",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RequiredColor
+                    )
+                }
+            }
+
+            if (mode == "existing") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = searchPhone,
+                        onValueChange = { searchPhone = it.filter { ch -> ch.isDigit() }.take(10) },
+                        label = { Text("ค้นหาด้วยเบอร์") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = searchName,
+                        onValueChange = { searchName = it },
+                        label = { Text("ค้นหาด้วยชื่อ") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Text(
+                    "ผลการค้นหา (${filteredExisting.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MutedText
+                )
+                when {
+                    existingLoading -> Text("กำลังโหลดรายชื่อลูกค้า...", color = MutedText)
+                    existingError != null -> Text(existingError!!, color = RequiredColor)
+                    filteredExisting.isEmpty() -> Text("ไม่พบลูกค้า", color = MutedText)
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(280.dp),
+                            verticalArrangement = Arrangement.spacedBy(0.dp)
+                        ) {
+                            items(filteredExisting) { c ->
+                                val idStr = c.id.toString()
+                                val active = selectedExistingId == idStr
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedExistingId = idStr
+                                        }
+                                        .background(if (active) AccentSoft else Color.White)
+                                        .padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            "${c.firstName} ${c.lastName}",
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(c.phoneNumber, style = MaterialTheme.typography.bodySmall, color = MutedText)
+                                    }
+                                    if (active) {
+                                        Text("เลือกแล้ว", style = MaterialTheme.typography.labelSmall, color = Accent, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                HorizontalDivider()
+                            }
+                        }
+                    }
+                }
+                val selected = filteredExisting.find { it.id.toString() == selectedExistingId }
+                Button(
+                    onClick = {
+                        if (selected != null) {
+                            onContinue(
+                                CustomerDraft(
+                                    id = selected.id.toString(),
+                                    firstName = selected.firstName,
+                                    lastName = selected.lastName,
+                                    phone = selected.phoneNumber,
+                                    email = selected.email,
+                                    address = selected.address.ifBlank { customer.address }
+                                )
+                            )
+                        }
+                    },
+                    enabled = selected != null,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White)
+                ) {
+                    Text("ต่อไป")
+                }
+                if (selected == null) {
+                    Text("กรุณาเลือกลูกค้าจากรายการก่อน", style = MaterialTheme.typography.bodySmall, color = RequiredColor)
+                }
+            }
+        }
+    }
+
+    if (showSwitchDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showSwitchDialog = false
+                pendingMode = null
+            },
+            title = { Text("สลับโหมดลูกค้า?") },
+            text = { Text("การสลับโหมดจะล้างข้อมูลที่กรอก/เลือกไว้") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val next = pendingMode
+                        showSwitchDialog = false
+                        pendingMode = null
+                        if (next != null) switchMode(next)
+                    }
+                ) { Text("สลับโหมด") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showSwitchDialog = false
+                        pendingMode = null
+                    }
+                ) { Text("ยกเลิก") }
+            }
+        )
     }
 }
 
@@ -466,6 +828,7 @@ private fun PetStep(
     listLoading: Boolean,
     listError: String?,
     onReloadDogs: () -> Unit,
+    onBackToCustomer: () -> Unit,
     onNext: () -> Unit
 ) {
     var breedExpanded by remember { mutableStateOf(false) }
@@ -478,7 +841,10 @@ private fun PetStep(
         shape = MaterialTheme.shapes.large
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Step 1: Pet", fontWeight = FontWeight.SemiBold)
+            Text("สุนัข", fontWeight = FontWeight.SemiBold)
+            TextButton(onClick = onBackToCustomer) {
+                Text("← กลับ: เลือกลูกค้า", color = Accent)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = { onModeChange("pick") },
@@ -556,6 +922,7 @@ private fun PetStep(
                 OutlinedTextField(
                     value = petForm.name,
                     onValueChange = { onFormChange(petForm.copy(name = it)) },
+                    modifier = Modifier.fillMaxWidth(),
                     label = { FieldLabel("ชื่อสัตว์เลี้ยง", required = true) }
                 )
                 OptionPickerField(
@@ -646,11 +1013,13 @@ private fun PetStep(
                 OutlinedTextField(
                     value = petForm.weightKg,
                     onValueChange = { onFormChange(petForm.copy(weightKg = it)) },
+                    modifier = Modifier.fillMaxWidth(),
                     label = { FieldLabel("น้ำหนัก (กก.)", required = true) }
                 )
                 OutlinedTextField(
                     value = petForm.birthDate,
                     onValueChange = { onFormChange(petForm.copy(birthDate = it)) },
+                    modifier = Modifier.fillMaxWidth(),
                     label = { FieldLabel("วันเกิด (YYYY-MM-DD)") }
                 )
                 OptionPickerField(
@@ -672,16 +1041,19 @@ private fun PetStep(
                 OutlinedTextField(
                     value = petForm.disease,
                     onValueChange = { onFormChange(petForm.copy(disease = it)) },
+                    modifier = Modifier.fillMaxWidth(),
                     label = { FieldLabel("โรคประจำตัว") }
                 )
                 OutlinedTextField(
                     value = petForm.allergies,
                     onValueChange = { onFormChange(petForm.copy(allergies = it)) },
+                    modifier = Modifier.fillMaxWidth(),
                     label = { FieldLabel("สิ่งที่แพ้") }
                 )
                 OutlinedTextField(
                     value = petForm.notes,
                     onValueChange = { onFormChange(petForm.copy(notes = it)) },
+                    modifier = Modifier.fillMaxWidth(),
                     label = { FieldLabel("รายละเอียดเพิ่มเติม") }
                 )
                 Text("มื้ออาหาร", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
@@ -742,7 +1114,7 @@ private fun PetStep(
 private fun ServiceStep(onBack: () -> Unit, onPick: (ServiceType) -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = CardBg), shape = MaterialTheme.shapes.large) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Step 2: Select service", fontWeight = FontWeight.SemiBold)
+            Text("บริการ", fontWeight = FontWeight.SemiBold)
             Button(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = { onPick(ServiceType.SWIMMING) },
@@ -1254,23 +1626,6 @@ private fun SwimmingStep(
                     }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(checked = form.isVip, onCheckedChange = { onChange(form.copy(isVip = it)) })
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("VIP")
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(checked = form.ownerPlay, onCheckedChange = { onChange(form.copy(ownerPlay = it)) })
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    if (!pricing?.rules?.ownerPlayHint.isNullOrBlank()) {
-                        "Owner Play (${pricing?.rules?.ownerPlayHint})"
-                    } else {
-                        "Owner Play"
-                    }
-                )
-            }
-            OutlinedTextField(value = form.note, onValueChange = { onChange(form.copy(note = it)) }, label = { FieldLabel("Note") })
 
             Row {
                 Button(modifier = Modifier.weight(1f), onClick = onBack, colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)) { Text("Back") }
@@ -1404,7 +1759,7 @@ private fun ConfirmStep(
     Card(colors = CardDefaults.cardColors(containerColor = CardBg), shape = MaterialTheme.shapes.large) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Confirm Booking", fontWeight = FontWeight.SemiBold)
-            Text("Customer: ${customer.name}")
+            Text("Customer: ${customer.displayName} · ${customer.phone.ifBlank { "-" }}")
             Text("Pets: ${pets.joinToString { it.name }}")
             Text("Service: ${booking?.serviceType ?: "-"}")
             Text("Detail: ${booking?.summary ?: "-"}")
@@ -1492,7 +1847,7 @@ private fun SwimmingStepPreview() {
 @Composable
 private fun ConfirmStepPreview() {
     ConfirmStep(
-        customer = CustomerDraft("1", "Demo User"),
+        customer = CustomerDraft(id = "1", firstName = "Demo", lastName = "User", phone = "0812345678"),
         pets = listOf(PetPicked(1, "Milo"), PetPicked(2, "Luna")),
         booking = BookingDraft(serviceType = ServiceType.BOARDING, summary = "2 nights boarding"),
         errorMessage = null,

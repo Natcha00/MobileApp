@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Person
@@ -22,6 +23,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.Button
@@ -54,6 +56,7 @@ private object Routes {
     const val Login = "login"
     const val Booking = "booking"
     const val SwimmingReservations = "swimming_reservations"
+    const val SwimmingAvailability = "swimming_availability"
     const val Account = "account"
     const val Profile = "profile"
 }
@@ -61,10 +64,10 @@ private object Routes {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppRoot() {
-    var accessToken by remember { mutableStateOf(DEFAULT_ACCESS_TOKEN) }
-    var refreshToken by remember { mutableStateOf(DEFAULT_REFRESH_TOKEN) }
+    var accessToken by remember { mutableStateOf("") }
+    var refreshToken by remember { mutableStateOf("") }
     var authError by remember { mutableStateOf<String?>(null) }
-    var meEmail by remember { mutableStateOf<String?>(null) }
+    var meSummary by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     setGlobalAuthToken(accessToken)
@@ -77,6 +80,7 @@ fun AppRoot() {
     val title = when (currentRoute) {
         Routes.Login -> "Login"
         Routes.SwimmingReservations -> "Swimming Reservations"
+        Routes.SwimmingAvailability -> "Pool availability"
         Routes.Account -> "Account"
         Routes.Profile -> "Profile"
         else -> "Booking"
@@ -119,6 +123,16 @@ fun AppRoot() {
                         icon = { Icon(Icons.Default.Person, contentDescription = "Swimming Reservations") },
                         label = { Text("Reservations") }
                     )
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.SwimmingAvailability,
+                        onClick = {
+                            navController.navigate(Routes.SwimmingAvailability) {
+                                launchSingleTop = true
+                            }
+                        },
+                        icon = { Icon(Icons.Filled.CalendarToday, contentDescription = "Pool availability") },
+                        label = { Text("Pool slots") }
+                    )
                 }
             }
         }
@@ -131,10 +145,10 @@ fun AppRoot() {
             composable(Routes.Login) {
                 LoginScreen(
                     error = authError,
-                    onLogin = { email, password ->
+                    onLogin = { username, password ->
                         scope.launch {
                             authError = null
-                            val result = authLogin(email, password)
+                            val result = authStaffLogin(username, password)
                             if (result.accessToken.isNullOrBlank()) {
                                 authError = result.error ?: "Login failed"
                             } else {
@@ -147,16 +161,6 @@ fun AppRoot() {
                                 }
                             }
                         }
-                    },
-                    onRegister = { first, last, email, pass, phone ->
-                        scope.launch {
-                            authError = authRegister(first, last, email, pass, phone)
-                        }
-                    },
-                    onForgot = { email ->
-                        scope.launch {
-                            authError = authForgotPassword(email)
-                        }
                     }
                 )
             }
@@ -166,14 +170,17 @@ fun AppRoot() {
             composable(Routes.SwimmingReservations) {
                 SwimmingReservationsScreen()
             }
+            composable(Routes.SwimmingAvailability) {
+                SwimmingAvailabilityScreen()
+            }
             composable(Routes.Account) {
                 AccountScreen(
-                    meEmail = meEmail,
+                    meSummary = meSummary,
                     onGoProfile = { navController.navigate(Routes.Profile) },
                     onMe = {
                         scope.launch {
-                            meEmail = authMe(accessToken)
-                            if (meEmail == null) authError = "Fetch /me failed (try refresh token)"
+                            meSummary = authStaffMe(accessToken)
+                            if (meSummary == null) authError = "Fetch /staff/me failed (try refresh token)"
                         }
                     },
                     onRefresh = {
@@ -212,7 +219,7 @@ fun AppRoot() {
 
 @Composable
 private fun AccountScreen(
-    meEmail: String?,
+    meSummary: String?,
     onGoProfile: () -> Unit,
     onMe: () -> Unit,
     onRefresh: () -> Unit,
@@ -225,9 +232,9 @@ private fun AccountScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("บัญชีผู้ใช้", fontWeight = FontWeight.ExtraBold)
-        if (!meEmail.isNullOrBlank()) {
-            Text("me: $meEmail", color = Color(0x88000000))
+        Text("บัญชีผู้ใช้ (Staff)", fontWeight = FontWeight.ExtraBold)
+        if (!meSummary.isNullOrBlank()) {
+            Text("me: $meSummary", color = Color(0x88000000))
         }
         Card(
             colors = CardDefaults.cardColors(containerColor = Color.White),
@@ -252,7 +259,7 @@ private fun AccountScreen(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(onClick = onMe, modifier = Modifier.weight(1f)) { Text("GET /me") }
+            Button(onClick = onMe, modifier = Modifier.weight(1f)) { Text("GET /staff/me") }
             Button(onClick = onRefresh, modifier = Modifier.weight(1f)) { Text("Refresh") }
         }
         Button(onClick = onLogout, modifier = Modifier.fillMaxWidth()) { Text("Logout") }
@@ -264,27 +271,27 @@ private fun ProfileScreen(accessToken: String) {
     val isPreview = LocalInspectionMode.current
     var firstName by remember { mutableStateOf("") }
     var lastName by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
+    var role by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
-    var address by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
 
     LaunchedEffect(accessToken) {
         if (isPreview) {
             firstName = "Pin"
             lastName = "Phapa"
+            username = "staff01"
+            role = "staff"
             phone = "0812345678"
             email = "preview@example.com"
-            address = "Bangkok"
             message = null
             return@LaunchedEffect
         }
         if (accessToken.isBlank()) return@LaunchedEffect
         loading = true
-        val profileResult = accountGetProfile(accessToken)
+        val profileResult = accountGetStaffProfile(accessToken)
         loading = false
         val profile = profileResult.profile
         if (profile == null) {
@@ -292,9 +299,10 @@ private fun ProfileScreen(accessToken: String) {
         } else {
             firstName = profile.firstName
             lastName = profile.lastName
+            username = profile.username
+            role = profile.role
             phone = profile.phoneNumber ?: ""
             email = profile.email ?: ""
-            address = profile.address ?: ""
             message = null
         }
     }
@@ -306,63 +314,40 @@ private fun ProfileScreen(accessToken: String) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("แก้ไขข้อมูลส่วนตัว", fontWeight = FontWeight.ExtraBold)
+        Text("ข้อมูล Staff", fontWeight = FontWeight.ExtraBold)
+        Text("จาก GET /staff/profile (อ่านอย่างเดียว)", style = MaterialTheme.typography.bodySmall, color = Color(0x88000000))
         if (loading) {
             Text("กำลังโหลด...", color = Color(0x88000000))
         }
-        OutlinedTextField(value = firstName, onValueChange = { firstName = it }, label = { Text("ชื่อ") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = lastName, onValueChange = { lastName = it }, label = { Text("นามสกุล") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("เบอร์โทร") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = email, onValueChange = {}, label = { Text("อีเมล") }, enabled = false, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("ที่อยู่") }, modifier = Modifier.fillMaxWidth())
-        Button(
-            onClick = {
-                if (accessToken.isBlank()) {
-                    message = "ยังไม่ได้ login"
-                    return@Button
-                }
-                scope.launch {
-                    saving = true
-                    val ok = accountPatchProfile(
-                        accessToken = accessToken,
-                        firstName = firstName,
-                        lastName = lastName,
-                        phoneNumber = phone,
-                        address = address
-                    )
-                    saving = false
-                    message = if (ok) "บันทึกแล้ว" else "บันทึกไม่สำเร็จ"
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(if (saving) "กำลังบันทึก..." else "บันทึกข้อมูล")
-        }
+        OutlinedTextField(value = firstName, onValueChange = {}, readOnly = true, label = { Text("ชื่อ") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = lastName, onValueChange = {}, readOnly = true, label = { Text("นามสกุล") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = username, onValueChange = {}, readOnly = true, label = { Text("Username") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = role, onValueChange = {}, readOnly = true, label = { Text("Role") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = phone, onValueChange = {}, readOnly = true, label = { Text("เบอร์โทร") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = email, onValueChange = {}, readOnly = true, label = { Text("อีเมล") }, modifier = Modifier.fillMaxWidth())
         if (!message.isNullOrBlank()) {
-            Text(message!!, color = if (message == "บันทึกแล้ว") Color(0xFF1B5E20) else Color.Red)
+            Text(message!!, color = Color.Red)
         }
     }
 }
 
-private data class AccountProfile(
+private data class StaffProfile(
     val id: Int,
-    val code: String,
     val firstName: String,
     val lastName: String,
+    val username: String,
+    val role: String,
     val email: String?,
-    val phoneNumber: String?,
-    val address: String?,
-    val profilePictureUrl: String?,
-    val isEmailVerified: Boolean
+    val phoneNumber: String?
 )
 
-private data class AccountProfileResult(
-    val profile: AccountProfile?,
+private data class StaffProfileResult(
+    val profile: StaffProfile?,
     val errorMessage: String?
 )
 
-private suspend fun accountGetProfile(accessToken: String): AccountProfileResult = withContext(Dispatchers.IO) {
-    val conn = (URL("$AUTH_BASE/dog-owner/profile").openConnection() as HttpURLConnection).apply {
+private suspend fun accountGetStaffProfile(accessToken: String): StaffProfileResult = withContext(Dispatchers.IO) {
+    val conn = (URL("$AUTH_BASE/staff/profile").openConnection() as HttpURLConnection).apply {
         requestMethod = "GET"
         setRequestProperty("Accept", "application/json")
         setRequestProperty("Authorization", "Bearer $accessToken")
@@ -372,60 +357,28 @@ private suspend fun accountGetProfile(accessToken: String): AccountProfileResult
         if (code !in 200..299) {
             val message = when (code) {
                 401 -> "401 Unauthorized: token invalid or expired"
-                403 -> "403 Forbidden: DOG_OWNER role is required"
+                403 -> "403 Forbidden: STAFF role is required"
                 404 -> "404 Not Found: ไม่พบข้อมูลโปรไฟล์"
                 else -> "Fetch profile failed ($code)"
             }
-            return@withContext AccountProfileResult(profile = null, errorMessage = message)
+            return@withContext StaffProfileResult(profile = null, errorMessage = message)
         }
         val body = conn.inputStream.bufferedReader().use { it.readText() }
         val json = JSONObject(body)
-        AccountProfileResult(
-            profile = AccountProfile(
-            id = json.optInt("id", 0),
-            code = json.optString("code", ""),
-            firstName = json.optString("firstName", ""),
-            lastName = json.optString("lastName", ""),
-            email = json.optString("email", "").takeIf { it.isNotBlank() },
-            phoneNumber = json.optString("phoneNumber", "").takeIf { it.isNotBlank() },
-            address = json.optString("address", "").takeIf { it.isNotBlank() },
-            profilePictureUrl = json.optString("profilePictureUrl", "").takeIf { it.isNotBlank() },
-            isEmailVerified = json.optBoolean("isEmailVerified", false)
+        StaffProfileResult(
+            profile = StaffProfile(
+                id = json.optInt("id", 0),
+                firstName = json.optString("firstName", ""),
+                lastName = json.optString("lastName", ""),
+                username = json.optString("username", ""),
+                role = json.optString("role", ""),
+                email = json.optString("email", "").takeIf { it.isNotBlank() },
+                phoneNumber = json.optString("phoneNumber", "").takeIf { it.isNotBlank() }
             ),
             errorMessage = null
         )
     } catch (_: Exception) {
-        AccountProfileResult(profile = null, errorMessage = "Network error while loading profile")
-    } finally {
-        conn.disconnect()
-    }
-}
-
-private suspend fun accountPatchProfile(
-    accessToken: String,
-    firstName: String,
-    lastName: String,
-    phoneNumber: String,
-    address: String
-): Boolean = withContext(Dispatchers.IO) {
-    val payload = JSONObject().apply {
-        put("firstName", firstName.trim())
-        put("lastName", lastName.trim())
-        put("phoneNumber", phoneNumber.trim())
-        put("address", if (address.isBlank()) JSONObject.NULL else address.trim())
-    }
-    val conn = (URL("$AUTH_BASE/dog-owner/profile").openConnection() as HttpURLConnection).apply {
-        requestMethod = "PATCH"
-        doOutput = true
-        setRequestProperty("Content-Type", "application/json")
-        setRequestProperty("Accept", "application/json")
-        setRequestProperty("Authorization", "Bearer $accessToken")
-    }
-    return@withContext try {
-        conn.outputStream.bufferedWriter().use { it.write(payload.toString()) }
-        conn.responseCode in 200..299
-    } catch (_: Exception) {
-        false
+        StaffProfileResult(profile = null, errorMessage = "Network error while loading profile")
     } finally {
         conn.disconnect()
     }
@@ -434,15 +387,10 @@ private suspend fun accountPatchProfile(
 @Composable
 private fun LoginScreen(
     error: String?,
-    onLogin: (String, String) -> Unit,
-    onRegister: (String, String, String, String, String) -> Unit,
-    onForgot: (String) -> Unit
+    onLogin: (String, String) -> Unit
 ) {
-    var email by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var firstName by remember { mutableStateOf("") }
-    var lastName by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -451,18 +399,20 @@ private fun LoginScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("Login", fontWeight = FontWeight.ExtraBold)
-        OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("Password") }, modifier = Modifier.fillMaxWidth())
-        Button(onClick = { onLogin(email, password) }, modifier = Modifier.fillMaxWidth()) { Text("Login") }
-        Button(onClick = { onForgot(email) }, modifier = Modifier.fillMaxWidth()) { Text("Forgot Password") }
-        Text("Register", fontWeight = FontWeight.SemiBold)
-        OutlinedTextField(value = firstName, onValueChange = { firstName = it }, label = { Text("First Name") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = lastName, onValueChange = { lastName = it }, label = { Text("Last Name") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone") }, modifier = Modifier.fillMaxWidth())
-        Button(onClick = { onRegister(firstName, lastName, email, password, phone) }, modifier = Modifier.fillMaxWidth()) {
-            Text("Register")
-        }
+        Text("Staff login", fontWeight = FontWeight.ExtraBold)
+        OutlinedTextField(
+            value = username,
+            onValueChange = { username = it },
+            label = { Text("Username") },
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text("Password") },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Button(onClick = { onLogin(username, password) }, modifier = Modifier.fillMaxWidth()) { Text("Login") }
         if (!error.isNullOrBlank()) {
             Text(error, color = Color.Red)
         }
@@ -470,10 +420,6 @@ private fun LoginScreen(
 }
 
 private const val AUTH_BASE = "http://10.0.2.2:8080"
-private const val DEFAULT_ACCESS_TOKEN =
-    "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6MjcsInJvbGUiOiJkb2dfb3duZXIiLCJpYXQiOjE3NzUwMzEzMDQsImV4cCI6MTc3NTAzMjIwNH0.rZv8VkJM_3UQKK8cFp6w5ZDo1h8kjScKtYqwYRLjJPTsgwGWhgkdbqXadyQjhJMvOCQssW6zhqC7ZghF1oXGBVER264rt8KCc3dCICa9zLrRodFyjzJ4gVkmK63cMMek9t5hRgBko_NC1nzVNY3-i2lZiy1gI8x05ucH6rMPAnvxnYPCFyJ7lJZ99SMxGshJIZf1YT1w05SDqztWETbSpVyu9K1S-o78f3t5tGGyFbK_FuH6FRp4ZOdbkXKPqZ_g_CVd54eNfNISKR55D6Gz3QM005tsN8ADTs83DHwXUzg2QRp2KYcHikeGaKCejrg4fKzpb73DFGjPRgjDHP8s9w"
-private const val DEFAULT_REFRESH_TOKEN =
-    "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6MjcsInJvbGUiOiJkb2dfb3duZXIiLCJpYXQiOjE3NzUwMzEzMDQsImV4cCI6MTc3NzYyMzMwNH0.I7928SEdntvLlOJS3MvdIodPq9dXTBM25Dc8bQgJzLnuPG69Zb2CXV_Y0erp8xroH-7NjuhegJxva_EYpZRptXa2ZJanSQ-qfeVmOGOC1LmdnWfA-gpTtBv6mqehFqbhKkV_SweKHLhcHLau8Imfw7m-FEg7Kxy-HWTyYP4D40HqoK-9Sw6y6awyNwwJYvqK6UFblGL35z-rK6PYXnCm9AFbBA2OjTgSrQFvf5mOVJH9GXsp9nYdgwg0SSA4bzcOK4s61-hKw813wU6DH8WbTtOqZLSLTOhezOIR2ii1IBRaWqfvZextPuIavn5FijQM0AyzfmYznJ56OGk8_RnxEQ"
 
 private data class AuthLoginResult(
     val accessToken: String?,
@@ -481,15 +427,15 @@ private data class AuthLoginResult(
     val error: String?
 )
 
-private suspend fun authLogin(email: String, password: String): AuthLoginResult = withContext(Dispatchers.IO) {
-    if (email.trim().isBlank() || password.isBlank()) {
-        return@withContext AuthLoginResult(null, null, "Please enter email and password")
+private suspend fun authStaffLogin(username: String, password: String): AuthLoginResult = withContext(Dispatchers.IO) {
+    if (username.trim().isBlank() || password.isBlank()) {
+        return@withContext AuthLoginResult(null, null, "Please enter username and password")
     }
     val payload = JSONObject().apply {
-        put("email", email.trim())
+        put("username", username.trim())
         put("password", password)
     }
-    val conn = (URL("$AUTH_BASE/dog-owner/login").openConnection() as HttpURLConnection).apply {
+    val conn = (URL("$AUTH_BASE/staff/login").openConnection() as HttpURLConnection).apply {
         requestMethod = "POST"
         doOutput = true
         setRequestProperty("Content-Type", "application/json")
@@ -524,49 +470,9 @@ private suspend fun authLogin(email: String, password: String): AuthLoginResult 
     }
 }
 
-private suspend fun authRegister(first: String, last: String, email: String, pass: String, phone: String): String? = withContext(Dispatchers.IO) {
-    val payload = JSONObject().apply {
-        put("firstName", first.trim())
-        put("lastName", last.trim())
-        put("email", email.trim())
-        put("password", pass)
-        put("phoneNumber", phone.trim())
-    }
-    val conn = (URL("$AUTH_BASE/dog-owner/register").openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        doOutput = true
-        setRequestProperty("Content-Type", "application/json")
-    }
-    return@withContext try {
-        conn.outputStream.bufferedWriter().use { it.write(payload.toString()) }
-        if (conn.responseCode in 200..299) "Register success" else "Register failed (${conn.responseCode})"
-    } catch (e: Exception) {
-        e.message ?: "Register failed"
-    } finally {
-        conn.disconnect()
-    }
-}
-
-private suspend fun authForgotPassword(email: String): String? = withContext(Dispatchers.IO) {
-    val payload = JSONObject().apply { put("email", email.trim()) }
-    val conn = (URL("$AUTH_BASE/dog-owner/forgot-password").openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        doOutput = true
-        setRequestProperty("Content-Type", "application/json")
-    }
-    return@withContext try {
-        conn.outputStream.bufferedWriter().use { it.write(payload.toString()) }
-        if (conn.responseCode in 200..299) "OTP sent (if email exists)" else "Forgot password failed (${conn.responseCode})"
-    } catch (e: Exception) {
-        e.message ?: "Forgot password failed"
-    } finally {
-        conn.disconnect()
-    }
-}
-
-private suspend fun authMe(accessToken: String): String? = withContext(Dispatchers.IO) {
+private suspend fun authStaffMe(accessToken: String): String? = withContext(Dispatchers.IO) {
     if (accessToken.isBlank()) return@withContext null
-    val conn = (URL("$AUTH_BASE/dog-owner/me").openConnection() as HttpURLConnection).apply {
+    val conn = (URL("$AUTH_BASE/staff/me").openConnection() as HttpURLConnection).apply {
         requestMethod = "GET"
         setRequestProperty("Authorization", "Bearer $accessToken")
         setRequestProperty("Accept", "application/json")
@@ -575,7 +481,16 @@ private suspend fun authMe(accessToken: String): String? = withContext(Dispatche
         if (conn.responseCode !in 200..299) return@withContext null
         val body = conn.inputStream.bufferedReader().use { it.readText() }
         val json = JSONObject(body)
-        json.optString("email", "").takeIf { it.isNotBlank() }
+        val username = json.optString("username", "").trim()
+        val email = json.optString("email", "").trim()
+        val id = json.optInt("id", 0)
+        when {
+            username.isNotBlank() && email.isNotBlank() -> "$username ($email)"
+            username.isNotBlank() -> username
+            email.isNotBlank() -> email
+            id > 0 -> "id=$id"
+            else -> null
+        }
     } catch (_: Exception) {
         null
     } finally {
@@ -586,7 +501,7 @@ private suspend fun authMe(accessToken: String): String? = withContext(Dispatche
 private suspend fun authRefresh(refreshToken: String): Pair<String, String?>? = withContext(Dispatchers.IO) {
     if (refreshToken.isBlank()) return@withContext null
     val payload = JSONObject().apply { put("refreshToken", refreshToken) }
-    val conn = (URL("$AUTH_BASE/dog-owner/refresh-token").openConnection() as HttpURLConnection).apply {
+    val conn = (URL("$AUTH_BASE/staff/refresh-token").openConnection() as HttpURLConnection).apply {
         requestMethod = "POST"
         doOutput = true
         setRequestProperty("Content-Type", "application/json")
@@ -614,9 +529,7 @@ private suspend fun authLogout() = withContext(Dispatchers.IO) {
 private fun LoginScreenPreview() {
     LoginScreen(
         error = null,
-        onLogin = { _, _ -> },
-        onRegister = { _, _, _, _, _ -> },
-        onForgot = {}
+        onLogin = { _, _ -> }
     )
 }
 
@@ -624,7 +537,7 @@ private fun LoginScreenPreview() {
 @Composable
 private fun AccountScreenPreview() {
     AccountScreen(
-        meEmail = "demo@example.com",
+        meSummary = "staff01 (demo@example.com)",
         onGoProfile = {},
         onMe = {},
         onRefresh = {},

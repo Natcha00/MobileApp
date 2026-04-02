@@ -3,7 +3,7 @@ package com.example.mobileapp.ui
 import java.time.LocalDate
 
 enum class Step {
-    PET, SERVICE, BOARDING, SWIMMING, CONFIRM, SUCCESS
+    CUSTOMER, PET, SERVICE, BOARDING, SWIMMING, CONFIRM, SUCCESS
 }
 
 enum class ServiceType {
@@ -54,9 +54,18 @@ data class PetCreateForm(
 )
 
 data class CustomerDraft(
-    val id: String,
-    val name: String
-)
+    val id: String = "",
+    val firstName: String = "",
+    val lastName: String = "",
+    val phone: String = "",
+    val email: String = "",
+    val address: String = ""
+) {
+    val displayName: String
+        get() = "${firstName.trim()} ${lastName.trim()}".trim().ifBlank { "ลูกค้า" }
+}
+
+val EMPTY_CUSTOMER = CustomerDraft()
 
 data class BoardingFormState(
     val startDate: String = "",
